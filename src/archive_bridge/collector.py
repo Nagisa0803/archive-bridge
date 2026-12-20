@@ -53,10 +53,10 @@ def collect(
         )
     identity = transport.firebase(execute["token"])
     execute.clear()
-    progress(stage="login", percent=30)
+    token = None
     try:
+        progress(stage="login", percent=30)
         login, _ = rpc("/api.Auth/Login", {"firebaseIDToken": identity})
-        id_token = identity.get("idToken", "") if isinstance(identity, dict) else ""
         public = login.get("userPublic", {})
         if uid not in {
             str(public.get("serverUserId", "")),
@@ -73,121 +73,140 @@ def collect(
             )
         expected = fingerprint({"userPublic": public})
         login.clear()
+        progress(stage="master", percent=40)
+        master, master_raw = rpc("/api.Master/Get", token=token)
+        version = master.get("masterTag", {}).get("version")
+        if not version:
+            raise BridgeError(
+                "PROTOCOL_CHANGED", "Master data has no version. Account reading stopped."
+            )
+        progress(stage="account", percent=55)
+        user, raw = rpc("/api.User/Get", token=token, version=version)
+        if fingerprint(user) != expected:
+            raise BridgeError(
+                "IDENTITY_MISMATCH",
+                "Returned account does not match the authenticated account.",
+            )
+        coverage = {
+            "collectionState": "collecting_supplemental",
+            "clientVersionInfo": version_info,
+            "userGet": "complete_response_preserved",
+            "allAccountDomainsComplete": False,
+            "photoOriginalsDownloaded": False,
+            "completeMessageHistory": False,
+            "standaloneDomainsPending": True,
+            "note": "Full User/Get and original protobuf preserved. Independent history, photo media, and global completeness remain unproven.",
+        }
+        progress(stage="save", percent=70)
+        base = write_archive(output, user, raw, master, master_raw, calls, dict(coverage))
+        progress(stage="supplemental", percent=80, backup=base)
+        extra = {}
+        supplemental = []
+        failures = []
+        try:
+            response, body = rpc("/api.Migration/List", token=token, version=version)
+            extra["raw/rpc/migration_list.pb"] = body
+            extra["raw/rpc/migration_list.json"] = json_bytes(response)
+            supplemental.append(
+                {
+                    "method": "/api.Migration/List",
+                    "record": "migration_list",
+                    "response": response,
+                    "protobufFile": "raw/rpc/migration_list.pb",
+                }
+            )
+        except Exception as e:
+            failures.append(
+                {
+                    "domain": "migration-list",
+                    "errorCode": e.code if isinstance(e, BridgeError) else "READ_FAILED",
+                }
+            )
+        image_links = None
+        if include_image_links:
+            from .image_links import collect_image_links
+
+            image_links, coverage["imageLinks"] = collect_image_links(
+                user, rpc, token, version, extra, failures, transport.check, progress
+            )
+        else:
+            coverage["imageLinks"] = {"requested": False}
+
+        if include_photos:
+            from .photos import (
+                collect_photos,
+                add_photos_to_archive,
+            )
+
+            public_user_id = user.get("userPublic", {}).get(
+                "publicUserId"
+            ) or public.get("publicUserId", "")
+            image_links_bundle = None
+            if image_links and "photoLinks" in image_links:
+                image_links_bundle = image_links["photoLinks"]
+
+            try:
+                progress(stage="photos", percent=85)
+                photo_coverage, downloaded_files, photo_failures = collect_photos(
+                    transport,
+                    public_user_id,
+                    user.get("photos") or [],
+                    id_token=identity,
+                    include_photos=True,
+                    image_links_bundle=image_links_bundle,
+                )
+                coverage["photos"] = photo_coverage
+                coverage["photoOriginalsDownloaded"] = any(
+                    item["variant"] == "orig" for item in downloaded_files
+                )
+
+                if photo_failures:
+                    failures.extend(photo_failures)
+
+                if downloaded_files:
+                    add_photos_to_archive(extra, downloaded_files, photo_coverage)
+            except Exception as e:
+                failures.append(
+                    {
+                        "domain": "photos",
+                        "errorCode": e.code
+                        if isinstance(e, BridgeError)
+                        else "PHOTOS_FAILED",
+                    }
+                )
+                coverage["photos"] = {
+                    "requested": True,
+                    "userTotal": 0,
+                    "generatedTotal": 0,
+                    "assetSkipped": 0,
+                    "downloaded": 0,
+                    "failed": 0,
+                    "unavailable": 0,
+                    "bytes": 0,
+                    "status": "failed",
+                    "imagesDownloaded": False,
+                }
+        else:
+            coverage["photos"] = {"requested": False}
+        coverage["supplementalFailures"] = failures
+        coverage["collectionState"] = "finished_with_warnings" if failures else "finished"
+        transport.check()
+        progress(stage="save", percent=95, backup=base)
+        result = write_archive(
+            output,
+            user,
+            raw,
+            master,
+            master_raw,
+            calls,
+            coverage,
+            extra,
+            supplemental,
+            image_links,
+            replace_filename=base["filename"],
+        )
+        progress(stage="done", percent=100, backup=result)
+        return result
     finally:
         identity = None
-    progress(stage="master", percent=40)
-    master, master_raw = rpc("/api.Master/Get", token=token)
-    version = master.get("masterTag", {}).get("version")
-    if not version:
-        raise BridgeError(
-            "PROTOCOL_CHANGED", "Master data has no version. Account reading stopped."
-        )
-    progress(stage="account", percent=55)
-    user, raw = rpc("/api.User/Get", token=token, version=version)
-    if fingerprint(user) != expected:
-        raise BridgeError(
-            "IDENTITY_MISMATCH",
-            "Returned account does not match the authenticated account.",
-        )
-    coverage = {
-        "collectionState": "collecting_supplemental",
-        "clientVersionInfo": version_info,
-        "userGet": "complete_response_preserved",
-        "allAccountDomainsComplete": False,
-        "photoOriginalsDownloaded": False,
-        "completeMessageHistory": False,
-        "standaloneDomainsPending": True,
-        "note": "Full User/Get and original protobuf preserved. Independent history, photo media, and global completeness remain unproven.",
-    }
-    progress(stage="save", percent=70)
-    base = write_archive(output, user, raw, master, master_raw, calls, dict(coverage))
-    progress(stage="supplemental", percent=80, backup=base)
-    extra = {}
-    supplemental = []
-    failures = []
-    try:
-        response, body = rpc("/api.Migration/List", token=token, version=version)
-        extra["raw/rpc/migration_list.pb"] = body
-        extra["raw/rpc/migration_list.json"] = json_bytes(response)
-        supplemental.append(
-            {
-                "method": "/api.Migration/List",
-                "record": "migration_list",
-                "response": response,
-                "protobufFile": "raw/rpc/migration_list.pb",
-            }
-        )
-    except Exception as e:
-        failures.append(
-            {
-                "domain": "migration-list",
-                "errorCode": e.code if isinstance(e, BridgeError) else "READ_FAILED",
-            }
-        )
-    image_links = None
-    if include_image_links:
-        from .image_links import collect_image_links
-
-        image_links, coverage["imageLinks"] = collect_image_links(
-            user, rpc, token, version, extra, failures, transport.check, progress
-        )
-    else:
-        coverage["imageLinks"] = {"requested": False}
-
-    photo_failures = []
-    if include_photos:
-        from .photos import collect_photos, write_photo_manifest, add_photos_to_zip
-
-        public_user_id = public.get("publicUserId", "")
-
-        image_links_bundle = None
-        if image_links and "photoLinks" in image_links:
-            image_links_bundle = image_links["photoLinks"]
-
-        try:
-            progress(stage="photos", percent=85)
-            photo_coverage, downloaded_files, photo_failures = collect_photos(
-                transport,
-                public_user_id,
-                id_token,
-                include_photos=True,
-                image_links_bundle=image_links_bundle,
-            )
-            coverage["photos"] = photo_coverage
-            coverage["photoOriginalsDownloaded"] = photo_coverage.get("imagesDownloaded", False)
-
-            if photo_failures:
-                failures.extend(photo_failures)
-
-            if downloaded_files:
-                write_photo_manifest(output, downloaded_files, photo_coverage)
-                add_photos_to_zip(base["zip_path"], downloaded_files)
-        except Exception as e:
-            failures.append({
-                "domain": "photos",
-                "errorCode": "PHOTOS_FAILED",
-                "message": str(e),
-            })
-            coverage["photos"] = {"requested": True, "status": "failed", "imagesDownloaded": False}
-    else:
-        coverage["photos"] = {"requested": False}
-    coverage["supplementalFailures"] = failures
-    coverage["collectionState"] = "finished_with_warnings" if failures else "finished"
-    transport.check()
-    progress(stage="save", percent=95, backup=base)
-    result = write_archive(
-        output,
-        user,
-        raw,
-        master,
-        master_raw,
-        calls,
-        coverage,
-        extra,
-        supplemental,
-        image_links,
-        replace_filename=base["filename"],
-    )
-    progress(stage="done", percent=100, backup=result)
-    token = None
-    return result
+        token = None
