@@ -43,7 +43,7 @@ def _validate_public_user_id(value):
     """Check publicUserId format: uppercase alphanumeric, exactly 8 chars."""
     if not isinstance(value, str) or not value:
         return False
-    return bool(re.match(r"^[A-Z0-9]{8}$", value))
+    return bool(re.fullmatch(r"[A-Z0-9]{8}", value))
 
 
 def _validate_asset_id(asset_id):
@@ -54,7 +54,7 @@ def _validate_asset_id(asset_id):
         return False
     if len(asset_id) > 251:
         return False
-    return bool(re.match(r"^[A-Za-z0-9\-_.~]+$", asset_id))
+    return bool(re.fullmatch(r"[A-Za-z0-9\-_.~]+", asset_id))
 
 
 def _image_type(photo):
@@ -80,7 +80,7 @@ def _validated_url(url):
     """image_links.validate_url returns the URL string or raises BridgeError."""
     try:
         return image_links.validate_url(url)
-    except BridgeError:
+    except (BridgeError, ValueError):
         return None
 
 
@@ -118,6 +118,8 @@ def _fetch_image(url, id_token="", opener=None, transport=None):
         request = urllib.request.Request(current_url, headers=dict(headers))
         try:
             with opener.open(request, timeout=TIMEOUT) as response:
+                if response.status != 200:
+                    return None, "PHOTO_FETCH_FAILED", response.status
                 content_type = (
                     (response.headers.get("Content-Type") or "")
                     .split(";")[0]

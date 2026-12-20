@@ -158,6 +158,23 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertFalse(_validate_public_user_id(value))
 
+    def test_public_user_id_rejects_trailing_newline(self):
+        for value in ["ABCD1234\n", "ABCD1234\r\n", "\nABCD1234"]:
+            with self.subTest(value=value):
+                self.assertFalse(_validate_public_user_id(value))
+
+    def test_asset_id_rejects_trailing_newline(self):
+        for value in ["photo123\n", "photo123\r\n", "photo123\r"]:
+            with self.subTest(value=value):
+                self.assertFalse(_validate_asset_id(value))
+
+    def test_public_user_id_with_trailing_newline_rejected_by_collect_photos(self):
+        with self.assertRaises(BridgeError) as error:
+            collect_photos(
+                UserPhotoTransport(), "ABCD1234\n", [], include_photos=True
+            )
+        self.assertEqual(error.exception.code, "INVALID_PUBLIC_USER_ID")
+
     def test_asset_id_format_and_traversal_rejection(self):
         for value in ["photo123", "photo-123", "photo_123", "photo.123", "a" * 251]:
             with self.subTest(value=value):
@@ -446,6 +463,74 @@ class RedirectAndResponseTests(unittest.TestCase):
         self.assertIsNone(data)
         self.assertEqual(error_code, "PHOTO_URL_INVALID")
         self.assertEqual(len(opener.requests), 1)
+
+    def test_partial_content_206_is_rejected_with_status(self):
+        opener = FakeOpener(
+            lambda request: FakeResponse(b"partial", status=206)
+        )
+        data, error_code, status = _fetch_image(
+            "https://storage.googleapis.com/synthetic-demo/a.jpg", opener=opener
+        )
+        self.assertIsNone(data)
+        self.assertEqual(error_code, "PHOTO_FETCH_FAILED")
+        self.assertEqual(status, 206)
+
+        coverage, files, failures = collect_photos(
+            UserPhotoTransport(),
+            "ABCD1234",
+            [{"assetId": "user-photo-1", "imageType": 2}],
+            include_photos=True,
+            opener=FakeOpener(lambda request: FakeResponse(b"partial", status=206)),
+        )
+        self.assertEqual(files, [])
+        self.assertEqual(coverage["downloaded"], 0)
+        self.assertEqual(coverage["failed"], 2)
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(len(failures), 2)
+        for failure in failures:
+            self.assertEqual(failure["errorCode"], "PHOTO_FETCH_FAILED")
+            self.assertEqual(failure["httpStatus"], 206)
+
+    def test_malformed_redirect_port_is_per_photo_validation_error(self):
+        initial = _build_photo_url("ABCD1234", "user-photo-1")
+        opener = FakeOpener(
+            lambda request: redirect_to(
+                request.full_url, "https://storage.googleapis.com:abc/x"
+            )
+        )
+        data, error_code, status = _fetch_image(initial, opener=opener)
+        self.assertIsNone(data)
+        self.assertEqual(error_code, "PHOTO_URL_INVALID")
+        self.assertIsNone(status)
+
+        def responder(request):
+            if "bad-photo" in request.full_url:
+                return redirect_to(
+                    request.full_url, "https://storage.googleapis.com:abc/x"
+                )
+            return FakeResponse(b"good-photo")
+
+        coverage, files, failures = collect_photos(
+            UserPhotoTransport(),
+            "ABCD1234",
+            [
+                {"assetId": "bad-photo", "imageType": 2},
+                {"assetId": "good-photo", "imageType": 2},
+            ],
+            include_photos=True,
+            opener=FakeOpener(responder),
+        )
+        self.assertEqual(coverage["failed"], 2)
+        self.assertEqual(coverage["downloaded"], 2)
+        self.assertEqual(coverage["status"], "partial")
+        self.assertEqual(
+            [failure["errorCode"] for failure in failures],
+            ["PHOTO_URL_INVALID", "PHOTO_URL_INVALID"],
+        )
+        self.assertEqual(
+            sorted(item["filename"] for item in files),
+            ["good-photo", "good-photo_t"],
+        )
 
     def test_more_than_five_redirects_is_rejected(self):
         initial = _build_photo_url("ABCD1234", "user-photo-1")
