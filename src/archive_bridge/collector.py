@@ -13,6 +13,7 @@ def collect(
     progress=lambda **kw: None,
     *,
     include_image_links=False,
+    include_photos=False,
 ):
     uid = uid.strip()
     if not re.fullmatch(r"[A-Za-z0-9]{4,64}", uid) or not re.fullmatch(
@@ -129,6 +130,46 @@ def collect(
         )
     else:
         coverage["imageLinks"] = {"requested": False}
+
+    photo_failures = []
+    if include_photos:
+        from .photos import collect_photos, write_photo_manifest, add_photos_to_zip
+
+        id_token = identity.get("idToken", "") if identity else ""
+        public_user_id = public.get("publicUserId", "")
+
+        image_links_bundle = None
+        if image_links and "photoLinks" in image_links:
+            image_links_bundle = image_links["photoLinks"]
+
+        try:
+            progress(stage="photos", percent=85)
+            photo_coverage, downloaded_files, photo_failures = collect_photos(
+                transport,
+                public_user_id,
+                output,
+                public,
+                id_token,
+                include_photos=True,
+                image_links_bundle=image_links_bundle,
+            )
+            coverage["photos"] = photo_coverage
+
+            if photo_failures:
+                failures.extend(photo_failures)
+
+            if downloaded_files:
+                write_photo_manifest(output, downloaded_files, photo_coverage)
+                add_photos_to_zip(base["zip_path"], downloaded_files)
+        except Exception as e:
+            failures.append({
+                "domain": "photos",
+                "errorCode": "PHOTOS_FAILED",
+                "message": str(e),
+            })
+            coverage["photos"] = {"requested": True, "status": "failed", "imagesDownloaded": False}
+    else:
+        coverage["photos"] = {"requested": False}
     coverage["supplementalFailures"] = failures
     coverage["collectionState"] = "finished_with_warnings" if failures else "finished"
     transport.check()
