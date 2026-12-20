@@ -124,6 +124,7 @@ class Application:
                 self.output,
                 self.progress,
                 include_image_links=values.get("includeImageLinks") is True,
+                include_photos=values.get("includePhotos") is True,
             )
             self.progress(status="complete")
         except BridgeError as e:
