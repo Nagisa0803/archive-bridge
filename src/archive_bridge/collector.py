@@ -54,24 +54,27 @@ def collect(
     identity = transport.firebase(execute["token"])
     execute.clear()
     progress(stage="login", percent=30)
-    login, _ = rpc("/api.Auth/Login", {"firebaseIDToken": identity})
-    identity = None
-    public = login.get("userPublic", {})
-    if uid not in {
-        str(public.get("serverUserId", "")),
-        str(public.get("publicUserId", "")),
-    }:
-        raise BridgeError(
-            "IDENTITY_MISMATCH",
-            "Authenticated account differs from the requested transfer ID. Account data was not read.",
-        )
-    token = login.get("gameAuthToken")
-    if not token:
-        raise BridgeError(
-            "AUTH_FAILED", "The login response has no game session token."
-        )
-    expected = fingerprint({"userPublic": public})
-    login.clear()
+    try:
+        login, _ = rpc("/api.Auth/Login", {"firebaseIDToken": identity})
+        id_token = identity.get("idToken", "") if isinstance(identity, dict) else ""
+        public = login.get("userPublic", {})
+        if uid not in {
+            str(public.get("serverUserId", "")),
+            str(public.get("publicUserId", "")),
+        }:
+            raise BridgeError(
+                "IDENTITY_MISMATCH",
+                "Authenticated account differs from the requested transfer ID. Account data was not read.",
+            )
+        token = login.get("gameAuthToken")
+        if not token:
+            raise BridgeError(
+                "AUTH_FAILED", "The login response has no game session token."
+            )
+        expected = fingerprint({"userPublic": public})
+        login.clear()
+    finally:
+        identity = None
     progress(stage="master", percent=40)
     master, master_raw = rpc("/api.Master/Get", token=token)
     version = master.get("masterTag", {}).get("version")
@@ -135,7 +138,6 @@ def collect(
     if include_photos:
         from .photos import collect_photos, write_photo_manifest, add_photos_to_zip
 
-        id_token = identity.get("idToken", "") if identity else ""
         public_user_id = public.get("publicUserId", "")
 
         image_links_bundle = None
@@ -147,13 +149,12 @@ def collect(
             photo_coverage, downloaded_files, photo_failures = collect_photos(
                 transport,
                 public_user_id,
-                output,
-                public,
                 id_token,
                 include_photos=True,
                 image_links_bundle=image_links_bundle,
             )
             coverage["photos"] = photo_coverage
+            coverage["photoOriginalsDownloaded"] = photo_coverage.get("imagesDownloaded", False)
 
             if photo_failures:
                 failures.extend(photo_failures)
