@@ -30,6 +30,12 @@ const COPY = {
     "カードプレビューと所持写真の原本・サムネイルURLを含めます。写真URLの読み取りのみを追加し、画像本体はダウンロードしません。URLは非公開情報で、期限切れになる場合があります。",
     "카드 미리보기와 보유 사진 원본/썸네일 URL을 포함합니다. 읽기 전용 사진 URL 요청만 추가하며 이미지 파일은 받지 않습니다. 링크는 비공개 정보이며 만료될 수 있습니다.",
   ],
+  downloadPhotos: [
+    "Download photo binaries into the archive. Adds requests to fetch each photo file; may take longer and increase archive size.",
+    "将照片文件下载到压缩包中。会增加请求以获取每张照片文件；可能需要更长时间并增加压缩包大小。",
+    "写真ファイルをアーカイブにダウンロードします。各写真ファイルの取得リクエストが増え、時間がかかり、アーカイブサイズが大きくなる場合があります。",
+    "사진 파일을 아카이브에 다운로드합니다. 각 사진 파일 요청이 추가되어 시간이 더 걸리고 아카이브 크기가 커질 수 있습니다.",
+  ],
   title: [
     "Your account, in your own archive.",
     "把帐号，保存在自己手中。",
@@ -457,6 +463,7 @@ $("#form").addEventListener("submit", async (e) => {
     proxy: $("#proxy").value.trim(),
     confirm: $("#confirm").checked,
     includeImageLinks: $("#image-links").checked,
+    includePhotos: $("#download-photos").checked,
   };
   $("#password").value = "";
   noticeKey = "";
